@@ -145,6 +145,10 @@ export class AhpBrowserClient extends EventTarget {
       case 'action': this.#applyEnvelope(msg.params, false); break;
       case 'root/sessionAdded': this.sessions.set(msg.params.summary.resource, msg.params.summary); this.#emit('sessions', {}); break;
       case 'root/sessionRemoved': this.sessions.delete(msg.params.session); this.#emit('sessions', {}); break;
+      case 'dim/pairingRequested':
+      case 'dim/pairingResolved':
+        this.#emit('pairing', msg.params);
+        break;
       case 'root/sessionSummaryChanged': {
         const cur = this.sessions.get(msg.params.session);
         if (cur) this.sessions.set(msg.params.session, { ...cur, ...msg.params.changes });

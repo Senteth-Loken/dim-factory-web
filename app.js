@@ -105,16 +105,85 @@ function App() {
   return html`<${Factory} key=${conn.daemon + conn.token} conn=${conn} onReset=${() => { store.set('dim.token', null); setConn({ ...conn, token: null }); }} />`;
 }
 
+/**
+ * Connect a page to a daemon. A hosted site asks for access (sign-in pairing):
+ * the owner approves the shown code in their own, already-authenticated DIM
+ * app, and the page then receives a credential bound to its origin.
+ */
 function ConnectScreen({ conn, onConnect }) {
   const [daemon, setDaemon] = useState(conn.daemon);
   const [token, setToken] = useState('');
+  const [pair, setPair] = useState(null); // { code, requestId, status, error }
+  const hosted = location.protocol.startsWith('http') && location.origin !== daemon.replace(/\/+$/, '');
+  const base = daemon.replace(/\/+$/, '');
+  useEffect(() => {
+    if (!pair?.requestId || pair.status !== 'pending') return undefined;
+    const t = setInterval(async () => {
+      try {
+        const s = await (await fetch(`${base}/api/pair/status/${pair.requestId}`, { cache: 'no-store' })).json();
+        if (s.status === 'approved' && s.token) { clearInterval(t); store.set('dim.daemon', base); onConnect({ daemon: base, token: s.token }); }
+        else if (s.status !== 'pending') { clearInterval(t); setPair({ ...pair, status: s.status }); }
+      } catch { /* daemon restarting; keep polling */ }
+    }, 1500);
+    return () => clearInterval(t);
+  }, [pair?.requestId, pair?.status]);
+  const request = async () => {
+    setPair({ status: 'asking' });
+    try {
+      const r = await fetch(`${base}/api/pair/request`, { method: 'POST' });
+      const j = await r.json();
+      if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
+      setPair({ code: j.code, requestId: j.requestId, status: 'pending' });
+    } catch (e) { setPair({ status: 'error', error: /fetch/i.test(e.message) ? `No DIM daemon answered at ${base}. Is it running?` : e.message }); }
+  };
   return html`<div class="shell"><div class="connect"><div class="modal">
     <div class="brand"><div class="mark"></div>DIM <small>connect to your factory</small></div>
-    <p class="hint">This page drives a DIM daemon running on your machine over the Agent Host Protocol. Start it from the DIM folder with <code>npm start</code> (or <code>node bin/dim.js start</code>), then open the URL it prints, or paste its token here. <code>node bin/dim.js url</code> prints it again.</p>
-    <div class="field"><label>Daemon URL</label><input value=${daemon} onInput=${(e) => setDaemon(e.target.value)} /></div>
-    <div class="field"><label>Token</label><input value=${token} onInput=${(e) => setToken(e.target.value)} placeholder="from ~/.dim/token" /></div>
-    <div class="modal-foot"><button class="btn primary" disabled=${!token} onClick=${() => { store.set('dim.daemon', daemon); onConnect({ daemon: daemon.replace(/\/+$/, ''), token: token.trim() }); }}>Connect</button></div>
+    <p class="hint">This page drives a DIM daemon running on your machine over the Agent Host Protocol. Start it from the DIM folder with <code>npm start</code> (or <code>node bin/dim.js start</code>).</p>
+    <div class="field"><label>Daemon URL</label><input id="daemon-url" value=${daemon} onInput=${(e) => setDaemon(e.target.value)} /></div>
+    ${hosted && html`<div class="banner" style="box-shadow:none">
+      ${!pair || pair.status === 'asking' || pair.status === 'error' ? html`
+        <div class="row"><h3>Sign in with your DIM app</h3></div>
+        <div class="sysnote" style="text-align:left">This site asks your daemon for access. You approve it in the DIM app on your computer. Nothing to copy.</div>
+        ${pair?.status === 'error' && html`<div class="errbox">${pair.error}</div>`}
+        <div class="row"><button class="btn primary" disabled=${pair?.status === 'asking'} onClick=${request}>Request access</button></div>`
+      : pair.status === 'pending' ? html`
+        <div class="row"><h3>Approve this site on your computer</h3><span class="spacer"></span><span class="dot warn"></span></div>
+        <div class="mono" style="font-size:28px;letter-spacing:.14em;text-align:center;color:var(--amber)">${pair.code}</div>
+        <div class="sysnote" style="text-align:left">Open the DIM app on this computer (the URL <code>dim start</code> printed) and click <b>Approve</b> next to this code, or run <code>node bin/dim.js pair approve ${pair.code}</code>. Check that the code matches.</div>`
+      : html`<div class="errbox">Access was ${pair.status === 'denied' ? 'denied' : 'not granted (the request expired)'}. <button class="btn small" onClick=${request}>Ask again</button></div>`}
+    </div>`}
+    <details open=${!hosted}><summary class="sysnote" style="text-align:left;cursor:pointer">${hosted ? 'Or paste the owner token' : 'Token'}</summary>
+      <div class="field" style="margin-top:8px"><input id="owner-token" value=${token} onInput=${(e) => setToken(e.target.value)} placeholder="from ~/.dim/token (node bin/dim.js url)" /></div>
+      <div class="modal-foot"><button class="btn" disabled=${!token} onClick=${() => { store.set('dim.daemon', base); onConnect({ daemon: base, token: token.trim() }); }}>Connect</button></div>
+    </details>
   </div></div></div>`;
+}
+
+/** Shown in the owner's authenticated app: hosted sites asking for access. */
+function PairingRequests({ client, conn, toast }) {
+  const [pending, setPending] = useState([]);
+  const owner = conn.token && !conn.token.startsWith('dimp_');
+  const refresh = () => api(conn, 'GET', '/api/pair/pending').then(setPending, () => {});
+  useEffect(() => {
+    if (!owner) return undefined;
+    refresh();
+    const on = () => refresh();
+    client.addEventListener('pairing', on);
+    const t = setInterval(refresh, 15000);
+    return () => { client.removeEventListener('pairing', on); clearInterval(t); };
+  }, [client, owner]);
+  if (!owner || !pending.length) return null;
+  const decide = async (r, approve) => {
+    try { await api(conn, 'POST', `/api/pair/${approve ? 'approve' : 'deny'}`, { id: r.id, by: client.clientInfo.title }); toast(approve ? `Paired ${r.origin}` : `Denied ${r.origin}`, approve ? 'ok' : ''); }
+    catch (e) { toast(e.message, 'err'); }
+    refresh();
+  };
+  return html`<div class="pairing-requests">${pending.map((r) => html`<div class="banner" key=${r.id}>
+    <div class="row"><span class="dot warn"></span><h3>${r.origin} wants to drive this factory</h3><span class="spacer"></span>
+      <span class="mono" style="font-size:18px;letter-spacing:.12em;color:var(--amber)">${r.code}</span></div>
+    <div class="sysnote" style="text-align:left">Approve only if you just clicked "Request access" on that site and it shows the same code. It will be able to start lines, answer gates and change settings. You can revoke it any time with <code>dim pair revoke ${r.origin}</code>.</div>
+    <div class="row"><button class="btn primary" onClick=${() => decide(r, true)}>Approve</button><button class="btn" onClick=${() => decide(r, false)}>Deny</button></div>
+  </div>`)}</div>`;
 }
 
 function Factory({ conn, onReset }) {
@@ -142,6 +211,7 @@ function Factory({ conn, onReset }) {
 
   return html`<div class="shell">
     <${TopBar} client=${client} onNew=${() => setModal('new')} onSettings=${() => setModal('settings')} onReset=${onReset} />
+    <${PairingRequests} client=${client} conn=${conn} toast=${toast} />
     <div class="main">
       <${Sidebar} sessions=${sessions} selected=${selected} onSelect=${setSelected} onNew=${() => setModal('new')} />
       ${summary
