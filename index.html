@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DIM Factory</title>
+  <meta name="description" content="An almost-dark AI software factory. Idea to shipped product, driven by AI agents on your own machine, synchronized over the Agent Host Protocol.">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='13' fill='%230d1117' stroke='%23f5b544' stroke-width='3'/%3E%3Cpath d='M16 3a13 13 0 0 1 0 26z' fill='%23f5b544'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="./styles.css">
+  <script type="importmap">
+    {
+      "imports": {
+        "preact": "./vendor/preact/dist/preact.module.js",
+        "preact/hooks": "./vendor/preact/hooks/dist/hooks.module.js",
+        "htm": "./vendor/htm/dist/htm.module.js"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="app"><div class="boot"><div class="boot-mark"></div><span>Starting the factory…</span></div></div>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
