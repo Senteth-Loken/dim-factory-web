@@ -113,18 +113,22 @@ function App() {
 function ConnectScreen({ conn, onConnect }) {
   const [daemon, setDaemon] = useState(conn.daemon);
   const [token, setToken] = useState('');
-  const [pair, setPair] = useState(null); // { code, requestId, status, error }
+  // A pending request survives reloads and closed tabs, so an approval is never lost.
+  const [pair, setPair] = useState(() => { try { const p = JSON.parse(store.get('dim.pairRequest') || 'null'); return p?.daemon === conn.daemon && p.expiresAt > Date.now() ? p : null; } catch { return null; } }); // { code, requestId, status, error }
   const hosted = location.protocol.startsWith('http') && location.origin !== daemon.replace(/\/+$/, '');
   const base = daemon.replace(/\/+$/, '');
   useEffect(() => {
     if (!pair?.requestId || pair.status !== 'pending') return undefined;
-    const t = setInterval(async () => {
+    const poll = async () => {
       try {
         const s = await (await fetch(`${base}/api/pair/status/${pair.requestId}`, { cache: 'no-store' })).json();
-        if (s.status === 'approved' && s.token) { clearInterval(t); store.set('dim.daemon', base); onConnect({ daemon: base, token: s.token }); }
-        else if (s.status !== 'pending') { clearInterval(t); setPair({ ...pair, status: s.status }); }
+        if (s.status === 'approved' && s.token) { store.set('dim.pairRequest', null); store.set('dim.daemon', base); onConnect({ daemon: base, token: s.token }); return true; }
+        if (s.status !== 'pending') { store.set('dim.pairRequest', null); setPair({ ...pair, status: s.status }); return true; }
       } catch { /* daemon restarting; keep polling */ }
-    }, 1500);
+      return false;
+    };
+    poll();
+    const t = setInterval(async () => { if (await poll()) clearInterval(t); }, 1500);
     return () => clearInterval(t);
   }, [pair?.requestId, pair?.status]);
   const request = async () => {
@@ -133,7 +137,9 @@ function ConnectScreen({ conn, onConnect }) {
       const r = await fetch(`${base}/api/pair/request`, { method: 'POST' });
       const j = await r.json();
       if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
-      setPair({ code: j.code, requestId: j.requestId, status: 'pending' });
+      const p = { code: j.code, requestId: j.requestId, status: 'pending', expiresAt: j.expiresAt, daemon: base };
+      store.set('dim.pairRequest', JSON.stringify(p));
+      setPair(p);
     } catch (e) { setPair({ status: 'error', error: /fetch/i.test(e.message) ? `No DIM daemon answered at ${base}. Is it running?` : e.message }); }
   };
   return html`<div class="shell"><div class="connect"><div class="modal">
